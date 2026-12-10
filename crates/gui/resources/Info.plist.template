@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Duplicate Nuker</string>
+    <key>CFBundleExecutable</key>
+    <string>DuplicateNuker</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.tylerchambliss.duplicatenuker</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Duplicate Nuker</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>__VERSION__</string>
+    <key>CFBundleVersion</key>
+    <string>__VERSION__</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Duplicate Nuker needs access to compare and remove duplicate files in your Desktop folder.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Duplicate Nuker needs access to compare and remove duplicate files in your Documents folder.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Duplicate Nuker needs access to compare and remove duplicate files in your Downloads folder.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Duplicate Nuker needs access to compare and remove duplicate files on removable drives.</string>
+</dict>
+</plist>

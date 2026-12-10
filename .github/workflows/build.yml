@@ -1,0 +1,357 @@
+name: Duplicate Nuker CI & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test Core & CLI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run core & CLI tests
+        run: cargo test -p duplicate-nuker-core -p duplicate-nuker-cli
+
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: win-${{ matrix.target }}
+
+      - name: Build release binaries
+        shell: pwsh
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p duplicate-nuker -p duplicate-nuker-cli
+
+      - name: Package Windows ZIP
+        shell: pwsh
+        run: |
+          $stage = "stage-win-${{ matrix.arch }}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/duplicate-nuker.exe" "$stage/DuplicateNuker.exe"
+          Copy-Item "target/${{ matrix.target }}/release/duplicate-nuker-cli.exe" "$stage/duplicate-nuker-cli.exe"
+          Copy-Item "README.md" "$stage/README.md"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Compress-Archive -Path "$stage/*" -DestinationPath "DuplicateNuker-windows-${{ matrix.arch }}.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DuplicateNuker-windows-${{ matrix.arch }}
+          path: DuplicateNuker-windows-${{ matrix.arch }}.zip
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mac-${{ matrix.target }}
+
+      - name: Build release binaries
+        run: cargo build --release --target ${{ matrix.target }} -p duplicate-nuker -p duplicate-nuker-cli
+
+      - name: Assemble .app bundle, ad-hoc sign, and package DMG + ZIP
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
+            VERSION="2.0.0"
+          fi
+          # Strip non-numeric suffixes if branch name was used
+          CF_VERSION=$(echo "$VERSION" | grep -Eo '^[0-9]+(\.[0-9]+){0,2}' || echo "2.0.0")
+          if [ -z "$CF_VERSION" ]; then CF_VERSION="2.0.0"; fi
+
+          APP_DIR="dist_mac/Duplicate Nuker.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/duplicate-nuker" "$APP_DIR/Contents/MacOS/DuplicateNuker"
+          cp "target/${{ matrix.target }}/release/duplicate-nuker-cli" "$APP_DIR/Contents/MacOS/duplicate-nuker-cli"
+          chmod +x "$APP_DIR/Contents/MacOS/DuplicateNuker" "$APP_DIR/Contents/MacOS/duplicate-nuker-cli"
+          sed "s/__VERSION__/${CF_VERSION}/g" crates/gui/resources/Info.plist.template > "$APP_DIR/Contents/Info.plist"
+
+          # Clear extended attributes and sign with temporary ad-hoc (blank) certificate
+          # so macOS does not report the downloaded app bundle as damaged.
+          xattr -cr "$APP_DIR"
+          codesign --force --deep --sign - "$APP_DIR"
+          codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+
+          # Create ZIP preserving bundle symlinks/signatures
+          ditto -c -k --keepParent "$APP_DIR" "DuplicateNuker-macos-${{ matrix.arch }}.zip"
+
+          # Create DMG with Applications symlink
+          mkdir -p dmg_root
+          cp -R "$APP_DIR" dmg_root/
+          ln -s /Applications dmg_root/Applications
+          hdiutil create -volname "Duplicate Nuker" -srcfolder dmg_root -ov -format UDZO "DuplicateNuker-macos-${{ matrix.arch }}.dmg"
+
+          # Standalone signed CLI archive
+          mkdir -p cli_stage
+          cp "target/${{ matrix.target }}/release/duplicate-nuker-cli" cli_stage/
+          codesign --force --sign - cli_stage/duplicate-nuker-cli
+          tar -czf "duplicate-nuker-cli-macos-${{ matrix.arch }}.tar.gz" -C cli_stage duplicate-nuker-cli
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DuplicateNuker-macos-${{ matrix.arch }}
+          path: |
+            DuplicateNuker-macos-${{ matrix.arch }}.dmg
+            DuplicateNuker-macos-${{ matrix.arch }}.zip
+            duplicate-nuker-cli-macos-${{ matrix.arch }}.tar.gz
+
+  build-linux-gui:
+    name: Build Linux GUI & Packages (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb_arch: amd64
+            rpm_arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            appimage: true
+          - arch: arm64
+            deb_arch: arm64
+            rpm_arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            appimage: false
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-gui-${{ matrix.target }}
+
+      - name: Install GTK3 and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake pkg-config libclang-dev clang \
+            libgtk-3-dev libglib2.0-dev libpng-dev libjpeg-dev \
+            libgl1-mesa-dev libglu1-mesa-dev libxkbcommon-dev libwayland-dev \
+            libexpat1-dev zlib1g-dev libtiff-dev libxtst-dev libsm-dev libice-dev \
+            rpm file
+
+      - name: Build release binaries
+        run: cargo build --release --target ${{ matrix.target }} -p duplicate-nuker -p duplicate-nuker-cli
+
+      - name: Package tar.gz, deb, rpm, and AppImage
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VER=$(echo "$VERSION" | grep -Eo '^[0-9]+(\.[0-9]+){0,2}' || echo "2.0.0")
+          if [ -z "$PKG_VER" ]; then PKG_VER="2.0.0"; fi
+
+          GUI_BIN="target/${{ matrix.target }}/release/duplicate-nuker"
+          CLI_BIN="target/${{ matrix.target }}/release/duplicate-nuker-cli"
+          strip "$GUI_BIN" "$CLI_BIN" || true
+
+          # 1. Portable .tar.gz bundle
+          STAGE="DuplicateNuker-linux-${{ matrix.arch }}"
+          mkdir -p "$STAGE"
+          cp "$GUI_BIN" "$STAGE/duplicate-nuker"
+          cp "$CLI_BIN" "$STAGE/duplicate-nuker-cli"
+          cp crates/gui/resources/duplicate-nuker.desktop "$STAGE/"
+          cp crates/gui/resources/duplicate-nuker.svg "$STAGE/"
+          cp README.md LICENSE "$STAGE/"
+          tar -czf "DuplicateNuker-linux-${{ matrix.arch }}.tar.gz" "$STAGE"
+
+          # 2. .deb package via dpkg-deb
+          DEB_ROOT="deb_pkg"
+          mkdir -p "$DEB_ROOT/DEBIAN" \
+                   "$DEB_ROOT/usr/bin" \
+                   "$DEB_ROOT/usr/share/applications" \
+                   "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
+          cp "$GUI_BIN" "$DEB_ROOT/usr/bin/duplicate-nuker"
+          cp "$CLI_BIN" "$DEB_ROOT/usr/bin/duplicate-nuker-cli"
+          chmod 755 "$DEB_ROOT/usr/bin/duplicate-nuker" "$DEB_ROOT/usr/bin/duplicate-nuker-cli"
+          cp crates/gui/resources/duplicate-nuker.desktop "$DEB_ROOT/usr/share/applications/"
+          cp crates/gui/resources/duplicate-nuker.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/"
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: duplicate-nuker
+          Version: ${PKG_VER}
+          Section: utils
+          Priority: optional
+          Architecture: ${{ matrix.deb_arch }}
+          Depends: libgtk-3-0, libgl1, libxkbcommon0
+          Maintainer: Tyler Chambliss
+          Description: Fast, accessible duplicate file scanner and remover
+           Cross-platform duplicate file comparison and removal tool with GUI and CLI.
+          EOF
+          dpkg-deb --build "$DEB_ROOT" "duplicate-nuker_${PKG_VER}_${{ matrix.deb_arch }}.deb"
+
+          # 3. .rpm package via nfpm
+          NFPM_VER="2.41.1"
+          NFPM_ARCH="${{ matrix.rpm_arch }}"
+          if [ "$NFPM_ARCH" = "aarch64" ]; then NFPM_ARCH="arm64"; fi
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VER}/nfpm_${NFPM_VER}_Linux_${NFPM_ARCH}.tar.gz" -o nfpm.tar.gz
+          tar -xzf nfpm.tar.gz nfpm
+          chmod +x nfpm
+          cat > nfpm.yaml <<EOF
+          name: "duplicate-nuker"
+          arch: "${{ matrix.deb_arch }}"
+          platform: "linux"
+          version: "${PKG_VER}"
+          section: "utils"
+          priority: "optional"
+          maintainer: "Tyler Chambliss"
+          description: "Fast, accessible duplicate file scanner and remover"
+          license: "MIT"
+          depends:
+            - gtk3
+          contents:
+            - src: "${GUI_BIN}"
+              dst: "/usr/bin/duplicate-nuker"
+              file_info:
+                mode: 0755
+            - src: "${CLI_BIN}"
+              dst: "/usr/bin/duplicate-nuker-cli"
+              file_info:
+                mode: 0755
+            - src: "crates/gui/resources/duplicate-nuker.desktop"
+              dst: "/usr/share/applications/duplicate-nuker.desktop"
+            - src: "crates/gui/resources/duplicate-nuker.svg"
+              dst: "/usr/share/icons/hicolor/scalable/apps/duplicate-nuker.svg"
+          EOF
+          ./nfpm package -f nfpm.yaml -p rpm -t "duplicate-nuker-${PKG_VER}-1.${{ matrix.rpm_arch }}.rpm"
+
+          # 4. AppImage (x86_64)
+          if [ "${{ matrix.appimage }}" = "true" ]; then
+            APPDIR="DuplicateNuker.AppDir"
+            mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+            cp "$GUI_BIN" "$APPDIR/usr/bin/duplicate-nuker"
+            cp "$CLI_BIN" "$APPDIR/usr/bin/duplicate-nuker-cli"
+            chmod 755 "$APPDIR/usr/bin/duplicate-nuker" "$APPDIR/usr/bin/duplicate-nuker-cli"
+            cp crates/gui/resources/duplicate-nuker.desktop "$APPDIR/duplicate-nuker.desktop"
+            cp crates/gui/resources/duplicate-nuker.desktop "$APPDIR/usr/share/applications/duplicate-nuker.desktop"
+            cp crates/gui/resources/duplicate-nuker.svg "$APPDIR/duplicate-nuker.svg"
+            cp crates/gui/resources/duplicate-nuker.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/duplicate-nuker.svg"
+            cat > "$APPDIR/AppRun" <<'APPRUN'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/duplicate-nuker" "$@"
+          APPRUN
+            chmod 755 "$APPDIR/AppRun"
+            curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool
+            chmod +x appimagetool
+            ARCH=x86_64 ./appimagetool --appimage-extract-and-run "$APPDIR" "DuplicateNuker-${PKG_VER}-x86_64.AppImage"
+          fi
+
+      - name: Upload Linux GUI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DuplicateNuker-linux-${{ matrix.arch }}
+          if-no-files-found: ignore
+          path: |
+            DuplicateNuker-linux-${{ matrix.arch }}.tar.gz
+            duplicate-nuker_*.deb
+            duplicate-nuker-*.rpm
+            DuplicateNuker-*.AppImage
+
+  build-linux-cli-static:
+    name: Build Linux Static CLI (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-22.04
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-musl-${{ matrix.target }}
+
+      - name: Install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build static CLI binary
+        run: cargo build --release --target ${{ matrix.target }} -p duplicate-nuker-cli
+
+      - name: Package static CLI tarball
+        run: |
+          mkdir -p cli_musl
+          cp "target/${{ matrix.target }}/release/duplicate-nuker-cli" cli_musl/
+          strip cli_musl/duplicate-nuker-cli || true
+          tar -czf "duplicate-nuker-cli-linux-${{ matrix.arch }}-static.tar.gz" -C cli_musl duplicate-nuker-cli
+
+      - name: Upload Linux static CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: duplicate-nuker-cli-linux-${{ matrix.arch }}-static
+          path: duplicate-nuker-cli-linux-${{ matrix.arch }}-static.tar.gz
+
+  release:
+    name: Create GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build-windows, build-macos, build-linux-gui, build-linux-cli-static]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

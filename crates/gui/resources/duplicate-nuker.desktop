@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Duplicate Nuker
+Comment=Fast, accessible duplicate file scanner and remover
+Exec=duplicate-nuker
+Icon=duplicate-nuker
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=duplicate;files;cleaner;accessibility;
+StartupNotify=true
