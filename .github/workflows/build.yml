@@ -72,7 +72,7 @@ jobs:
 
   build-macos:
     name: Build & Test macOS (arm64 + x64)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -82,7 +82,7 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          key: mac-universal
+          key: mac-intel-universal
 
       - name: Run core & CLI tests
         run: cargo test -p duplicate-nuker-core -p duplicate-nuker-cli
