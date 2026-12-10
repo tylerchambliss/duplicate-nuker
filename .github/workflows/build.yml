@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -71,15 +71,7 @@ jobs:
           path: DuplicateNuker-windows-${{ matrix.arch }}.zip
 
   build-macos:
-    name: Build macOS (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
+    name: Build & Test macOS (arm64 + x64)
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -87,60 +79,69 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          key: mac-${{ matrix.target }}
+          key: mac-universal
 
-      - name: Build release binaries
-        run: cargo build --release --target ${{ matrix.target }} -p duplicate-nuker -p duplicate-nuker-cli
+      - name: Run core & CLI tests
+        run: cargo test -p duplicate-nuker-core -p duplicate-nuker-cli
 
-      - name: Assemble .app bundle, ad-hoc sign, and package DMG + ZIP
+      - name: Build, ad-hoc sign, and package arm64 + x64
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
             VERSION="2.0.0"
           fi
-          # Strip non-numeric suffixes if branch name was used
           CF_VERSION=$(echo "$VERSION" | grep -Eo '^[0-9]+(\.[0-9]+){0,2}' || echo "2.0.0")
           if [ -z "$CF_VERSION" ]; then CF_VERSION="2.0.0"; fi
 
-          APP_DIR="dist_mac/Duplicate Nuker.app"
-          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-          cp "target/${{ matrix.target }}/release/duplicate-nuker" "$APP_DIR/Contents/MacOS/DuplicateNuker"
-          cp "target/${{ matrix.target }}/release/duplicate-nuker-cli" "$APP_DIR/Contents/MacOS/duplicate-nuker-cli"
-          chmod +x "$APP_DIR/Contents/MacOS/DuplicateNuker" "$APP_DIR/Contents/MacOS/duplicate-nuker-cli"
-          sed "s/__VERSION__/${CF_VERSION}/g" crates/gui/resources/Info.plist.template > "$APP_DIR/Contents/Info.plist"
+          for pair in "arm64:aarch64-apple-darwin" "x64:x86_64-apple-darwin"; do
+            ARCH="${pair%%:*}"
+            TARGET="${pair#*:}"
+            echo "=== Building macOS $ARCH ($TARGET) ==="
 
-          # Clear extended attributes and sign with temporary ad-hoc (blank) certificate
-          # so macOS does not report the downloaded app bundle as damaged.
-          xattr -cr "$APP_DIR"
-          codesign --force --deep --sign - "$APP_DIR"
-          codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+            cargo build --release --target "$TARGET" -p duplicate-nuker -p duplicate-nuker-cli
 
-          # Create ZIP preserving bundle symlinks/signatures
-          ditto -c -k --keepParent "$APP_DIR" "DuplicateNuker-macos-${{ matrix.arch }}.zip"
+            WORK_DIR="dist_mac_${ARCH}"
+            APP_DIR="${WORK_DIR}/Duplicate Nuker.app"
+            rm -rf "$WORK_DIR" "dmg_root_${ARCH}" "cli_stage_${ARCH}"
+            mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+            cp "target/${TARGET}/release/duplicate-nuker" "$APP_DIR/Contents/MacOS/DuplicateNuker"
+            cp "target/${TARGET}/release/duplicate-nuker-cli" "$APP_DIR/Contents/MacOS/duplicate-nuker-cli"
+            chmod +x "$APP_DIR/Contents/MacOS/DuplicateNuker" "$APP_DIR/Contents/MacOS/duplicate-nuker-cli"
+            sed "s/__VERSION__/${CF_VERSION}/g" crates/gui/resources/Info.plist.template > "$APP_DIR/Contents/Info.plist"
 
-          # Create DMG with Applications symlink
-          mkdir -p dmg_root
-          cp -R "$APP_DIR" dmg_root/
-          ln -s /Applications dmg_root/Applications
-          hdiutil create -volname "Duplicate Nuker" -srcfolder dmg_root -ov -format UDZO "DuplicateNuker-macos-${{ matrix.arch }}.dmg"
+            # Clear extended attributes and sign with temporary ad-hoc (blank) certificate
+            # so macOS does not report the downloaded app bundle as damaged.
+            xattr -cr "$APP_DIR"
+            codesign --force --deep --sign - "$APP_DIR"
+            codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
-          # Standalone signed CLI archive
-          mkdir -p cli_stage
-          cp "target/${{ matrix.target }}/release/duplicate-nuker-cli" cli_stage/
-          codesign --force --sign - cli_stage/duplicate-nuker-cli
-          tar -czf "duplicate-nuker-cli-macos-${{ matrix.arch }}.tar.gz" -C cli_stage duplicate-nuker-cli
+            # Create ZIP preserving bundle signatures
+            ditto -c -k --keepParent "$APP_DIR" "DuplicateNuker-macos-${ARCH}.zip"
+
+            # Create DMG with Applications symlink
+            mkdir -p "dmg_root_${ARCH}"
+            cp -R "$APP_DIR" "dmg_root_${ARCH}/"
+            ln -s /Applications "dmg_root_${ARCH}/Applications"
+            hdiutil create -volname "Duplicate Nuker" -srcfolder "dmg_root_${ARCH}" -ov -format UDZO "DuplicateNuker-macos-${ARCH}.dmg"
+
+            # Standalone signed CLI archive
+            mkdir -p "cli_stage_${ARCH}"
+            cp "target/${TARGET}/release/duplicate-nuker-cli" "cli_stage_${ARCH}/"
+            codesign --force --sign - "cli_stage_${ARCH}/duplicate-nuker-cli"
+            tar -czf "duplicate-nuker-cli-macos-${ARCH}.tar.gz" -C "cli_stage_${ARCH}" duplicate-nuker-cli
+          done
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: DuplicateNuker-macos-${{ matrix.arch }}
+          name: DuplicateNuker-macos
           path: |
-            DuplicateNuker-macos-${{ matrix.arch }}.dmg
-            DuplicateNuker-macos-${{ matrix.arch }}.zip
-            duplicate-nuker-cli-macos-${{ matrix.arch }}.tar.gz
+            DuplicateNuker-macos-*.dmg
+            DuplicateNuker-macos-*.zip
+            duplicate-nuker-cli-macos-*.tar.gz
 
   build-linux-gui:
     name: Build Linux GUI & Packages (${{ matrix.arch }})
